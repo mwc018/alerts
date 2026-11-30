@@ -251,8 +251,33 @@
       background: var(--orange-bg);
       color: var(--orange-text);
     }
-    .btn-export {
+    .view-toggles {
       margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .toggle-label {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: color 0.15s, background 0.15s, border-color 0.15s;
+    }
+    .toggle-btn:hover { color: var(--text); background: var(--surface-hover); }
+    .toggle-btn.active { background: var(--surface); border-color: var(--accent); color: var(--accent); }
+    .btn-export {
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -374,6 +399,11 @@
       margin-top: 8px;
       padding-top: 7px;
       border-top: 1px solid var(--border);
+    }
+    .vault-list.vault-list-notop {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: none;
       display: flex;
       flex-direction: column;
       gap: 5px;
@@ -735,6 +765,11 @@
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       Export CSV
     </button>
+    <div class="view-toggles">
+      <span class="toggle-label">Show:</span>
+      <button class="toggle-btn active" id="toggle-cloud" onclick="toggleView('cloud')">&#9729; Cloud</button>
+      <button class="toggle-btn active" id="toggle-local" onclick="toggleView('local')">&#128190; Local</button>
+    </div>
   </div>
   <div class="card">
     <table>
@@ -790,7 +825,7 @@
 <div class="overlay" id="overlay">
   <div class="modal">
     <div class="modal-header">
-      <h2>Alert Threshold</h2>
+      <h2>Alert Thresholds</h2>
       <button class="modal-close" onclick="closeModal()">✕</button>
     </div>
     <div class="modal-body">
@@ -799,9 +834,14 @@
       <input type="hidden" id="edit-db-id" />
       <div class="modal-site-name" id="modal-site-label"></div>
       <div class="field">
-        <label>Threshold (%)</label>
+        <label>Cloud storage threshold (%)</label>
         <input id="f-threshold" type="number" min="1" max="100" value="80" />
-        <p class="field-hint">A Zoho ticket is created when storage reaches this level. Set higher (e.g. 95) for clients where 80% alerts come too early.</p>
+        <p class="field-hint">A Zoho ticket is created when cloud storage reaches this level. Set higher (e.g. 95) for clients where 80% alerts come too early.</p>
+      </div>
+      <div class="field">
+        <label>Local backup threshold (%)</label>
+        <input id="f-local-threshold" type="number" min="1" max="100" value="80" />
+        <p class="field-hint">A Zoho ticket is created when any local backup destination disk reaches this level.</p>
       </div>
     </div>
     <div class="modal-footer">
@@ -815,6 +855,30 @@
   let rows = [];
   let activeTab = 'all';
   let quotaModalDbId = null;
+
+  // View toggles — persist preference in localStorage
+  let showCloud = true;
+  let showLocal = true;
+  try {
+    if (localStorage.getItem('showCloud') === 'false') showCloud = false;
+    if (localStorage.getItem('showLocal') === 'false') showLocal = false;
+  } catch {}
+
+  function toggleView(which) {
+    if (which === 'cloud') showCloud = !showCloud;
+    if (which === 'local') showLocal = !showLocal;
+    document.getElementById('toggle-cloud').classList.toggle('active', showCloud);
+    document.getElementById('toggle-local').classList.toggle('active', showLocal);
+    try {
+      localStorage.setItem('showCloud', showCloud);
+      localStorage.setItem('showLocal', showLocal);
+    } catch {}
+    render();
+  }
+
+  // Apply saved toggle state on load
+  document.getElementById('toggle-cloud').classList.toggle('active', showCloud);
+  document.getElementById('toggle-local').classList.toggle('active', showLocal);
 
   function barClass(pct) {
     if (pct >= 100) return 'red';
@@ -893,7 +957,7 @@
       const exceeded = r.alertType === 'StorageQuotaExceeded';
       const at80 = r.alertType === 'StorageQuotaAt80';
 
-      const cloudPart = noQuota
+      const cloudPart = !showCloud ? '' : noQuota
         ? `<span class="no-quota">No cloud quota in Acronis</span>`
         : `<div class="bar-row">
              <div class="bar-track"><div class="bar-fill fill-${cls}" style="width:${pct}%"></div></div>
@@ -902,21 +966,24 @@
            <div class="storage-detail">${esc(r.usedFormatted)} of ${esc(r.quotaFormatted)}</div>`;
 
       const localVaults = (r.localVaults || []).filter(v => v.totalBytes && v.totalBytes > 0);
-      const vaultPart = localVaults.length === 0 ? '' : `
-        <div class="vault-list">
-          <div class="vault-list-label">Local storage</div>
+      const vaultPart = !showLocal || localVaults.length === 0 ? '' : `
+        <div class="vault-list${showCloud ? '' : ' vault-list-notop'}">
+          ${showCloud ? '<div class="vault-list-label">Local storage</div>' : ''}
           ${localVaults.map(v => {
             const vpct = Math.min(v.pctUsed ?? 0, 100);
             const vcls = barClass(v.pctUsed ?? 0);
             const vName = (v.vaultName || '').length > 45
               ? '…' + (v.vaultName || '').slice(-42) : (v.vaultName || '');
+            const vAlertChip = v.hasAlert
+              ? `<span class="alert-chip chip-amber" style="font-size:10px;padding:1px 6px;">Storage alert active</span>`
+              : '';
             return `<div class="vault-row">
               <div class="vault-bar-row">
                 <div class="bar-track-sm"><div class="bar-fill fill-${vcls}" style="width:${vpct}%"></div></div>
                 <span class="pct-sm pct-${vcls}">${v.pctUsed ?? '?'}%</span>
               </div>
               <div class="vault-name">${esc(vName)}</div>
-              <div class="vault-detail">${esc(fmtBytes(v.freeBytes))} free of ${esc(fmtBytes(v.totalBytes))}</div>
+              <div class="vault-detail">${esc(fmtBytes(v.freeBytes))} free of ${esc(fmtBytes(v.totalBytes))}${vAlertChip ? ' ' + vAlertChip : ''}</div>
             </div>`;
           }).join('')}
         </div>`;
@@ -1149,6 +1216,7 @@
     document.getElementById('edit-db-id').value = r.clientDbId ?? '';
     document.getElementById('modal-site-label').textContent = r.siteName;
     document.getElementById('f-threshold').value = r.threshold;
+    document.getElementById('f-local-threshold').value = r.localThreshold ?? 80;
     document.getElementById('overlay').classList.add('open');
     setTimeout(() => document.getElementById('f-threshold').select(), 50);
   }
@@ -1162,8 +1230,14 @@
     errEl.style.display = 'none';
 
     const threshold = parseInt(document.getElementById('f-threshold').value, 10);
+    const localThreshold = parseInt(document.getElementById('f-local-threshold').value, 10);
     if (isNaN(threshold) || threshold < 1 || threshold > 100) {
-      errEl.textContent = 'Threshold must be between 1 and 100.';
+      errEl.textContent = 'Cloud threshold must be between 1 and 100.';
+      errEl.style.display = 'block';
+      return;
+    }
+    if (isNaN(localThreshold) || localThreshold < 1 || localThreshold > 100) {
+      errEl.textContent = 'Local threshold must be between 1 and 100.';
       errEl.style.display = 'block';
       return;
     }
@@ -1179,20 +1253,24 @@
         r = await fetch(`/api/clients/${dbId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ storage_threshold: threshold }),
+          body: JSON.stringify({ storage_threshold: threshold, local_storage_threshold: localThreshold }),
         });
       } else {
         r = await fetch('/api/clients', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ site_name: siteName, storage_threshold: threshold }),
+          body: JSON.stringify({ site_name: siteName, storage_threshold: threshold, local_storage_threshold: localThreshold }),
         });
       }
       if (!r.ok) { const d = await r.json(); throw new Error(d.error || 'Save failed'); }
 
       const updated = await r.json();
       const row = rows.find(x => x.siteName === siteName);
-      if (row) { row.threshold = updated.storage_threshold; row.clientDbId = updated.id; }
+      if (row) {
+        row.threshold = updated.storage_threshold;
+        row.localThreshold = updated.local_storage_threshold;
+        row.clientDbId = updated.id;
+      }
       render();
       closeModal();
     } catch (e) {

@@ -82,6 +82,7 @@ class DatabaseService {
       ['total_used_formatted', 'TEXT'],
       ['m365_mailboxes', 'INTEGER DEFAULT 0'],
       ['needs_quota_review', 'INTEGER DEFAULT 0'],
+      ['local_storage_threshold', 'INTEGER DEFAULT 80'],
     ] as [string, string][]) {
       if (!clientCols.includes(col)) {
         this.db.exec(`ALTER TABLE clients ADD COLUMN ${col} ${def}`);
@@ -116,6 +117,27 @@ class DatabaseService {
         this.db.exec(`ALTER TABLE storage_history ADD COLUMN ${col} ${def}`);
       }
     }
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS local_vault_alerts (
+        alert_id          TEXT PRIMARY KEY,
+        tenant_uuid       TEXT,
+        tenant_name       TEXT,
+        vault_id          TEXT,
+        vault_name        TEXT,
+        vault_type        TEXT,
+        total_bytes       INTEGER,
+        free_bytes        INTEGER,
+        pct_used          REAL,
+        threshold_pct     INTEGER,
+        status            TEXT NOT NULL DEFAULT 'Open',
+        created_at        TEXT DEFAULT (datetime('now')),
+        resolved_at       TEXT,
+        zoho_ticket_id    TEXT,
+        zoho_ticket_number TEXT,
+        zoho_ticket_url   TEXT
+      )
+    `);
 
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS local_vault_stats (
@@ -277,6 +299,10 @@ class DatabaseService {
 
   getClientById(id: number): any {
     return this.db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
+  }
+
+  lookupClientByTenantUuid(tenantUuid: string): any {
+    return this.db.prepare('SELECT * FROM clients WHERE tenant_uuid = ?').get(tenantUuid) as any;
   }
 
   lookupClientBySiteName(siteName: string): any {
@@ -611,6 +637,59 @@ class DatabaseService {
       map.get(r.tenant_uuid)!.push(r);
     }
     return map;
+  }
+
+  // ── Local vault alerts ────────────────────────────────────────────────────
+
+  upsertLocalVaultAlert(data: {
+    alert_id: string;
+    tenant_uuid: string;
+    tenant_name: string;
+    vault_id: string;
+    vault_name: string;
+    vault_type: string;
+    total_bytes: number | null;
+    free_bytes: number | null;
+    pct_used: number | null;
+    threshold_pct: number;
+  }): void {
+    const existing = this.db.prepare('SELECT * FROM local_vault_alerts WHERE alert_id = ?').get(data.alert_id) as any;
+    if (existing) {
+      if (existing.resolved_at) return;
+      this.db.prepare(
+        `UPDATE local_vault_alerts SET pct_used=?, total_bytes=?, free_bytes=? WHERE alert_id=?`
+      ).run(data.pct_used, data.total_bytes, data.free_bytes, data.alert_id);
+    } else {
+      this.db.prepare(
+        `INSERT INTO local_vault_alerts
+           (alert_id, tenant_uuid, tenant_name, vault_id, vault_name, vault_type,
+            total_bytes, free_bytes, pct_used, threshold_pct)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`
+      ).run(
+        data.alert_id, data.tenant_uuid, data.tenant_name, data.vault_id,
+        data.vault_name, data.vault_type, data.total_bytes, data.free_bytes,
+        data.pct_used, data.threshold_pct
+      );
+    }
+  }
+
+  resolveLocalVaultAlert(alertId: string): void {
+    this.db.prepare(
+      `UPDATE local_vault_alerts SET status='Resolved', resolved_at=datetime('now') WHERE alert_id=?`
+    ).run(alertId);
+  }
+
+  updateLocalVaultAlertZohoTicket(alertId: string, ticketId: string, ticketNumber: string, ticketUrl: string): void {
+    this.db.prepare(
+      `UPDATE local_vault_alerts SET zoho_ticket_id=?, zoho_ticket_number=?, zoho_ticket_url=? WHERE alert_id=?`
+    ).run(ticketId, ticketNumber, ticketUrl, alertId);
+  }
+
+  getAllLocalVaultAlerts(openOnly = true): any[] {
+    if (openOnly) {
+      return this.db.prepare(`SELECT * FROM local_vault_alerts WHERE resolved_at IS NULL`).all() as any[];
+    }
+    return this.db.prepare(`SELECT * FROM local_vault_alerts`).all() as any[];
   }
 
   runQuery(sql: string): { columns: string[]; rows: any[][] } {

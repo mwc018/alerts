@@ -164,6 +164,144 @@ export async function syncLocalVaultStats(): Promise<{ tenants: number; vaults: 
   return { tenants: tenantVaults.length, vaults: totalVaults, errors };
 }
 
+export async function syncLocalVaultAlerts(): Promise<{ added: number; updated: number; resolved: number }> {
+  const DEFAULT_LOCAL_THRESHOLD = 80;
+
+  // Get all vault stats and open alerts from DB
+  const vaultStatsByTenant = databaseService.getLocalVaultStatsByTenant();
+  const openAlerts = databaseService.getAllLocalVaultAlerts(true);
+  const openAlertMap = new Map(openAlerts.map((a: any) => [a.alert_id, a]));
+
+  // Build a set of alert IDs that should be open (vault is over threshold)
+  const shouldBeOpen = new Set<string>();
+  let added = 0;
+  let updated = 0;
+
+  for (const [tenantUuid, vaults] of vaultStatsByTenant) {
+    const clientMapping = databaseService.lookupClientByTenantUuid(tenantUuid);
+    if (!clientMapping) continue;
+
+    const threshold = clientMapping.local_storage_threshold ?? DEFAULT_LOCAL_THRESHOLD;
+    const tenantName = clientMapping.site_name;
+
+    for (const vault of vaults) {
+      if (!vault.total_bytes || vault.total_bytes <= 0) continue; // skip vaults with no capacity data
+      const pctUsed = vault.pct_used ?? 0;
+      if (pctUsed < threshold) continue;
+
+      const alertId = `local-vault-${vault.vault_id}`;
+      shouldBeOpen.add(alertId);
+
+      const isNew = !openAlertMap.has(alertId);
+      databaseService.upsertLocalVaultAlert({
+        alert_id: alertId,
+        tenant_uuid: tenantUuid,
+        tenant_name: tenantName,
+        vault_id: vault.vault_id,
+        vault_name: vault.vault_name,
+        vault_type: vault.vault_type,
+        total_bytes: vault.total_bytes,
+        free_bytes: vault.free_bytes,
+        pct_used: pctUsed,
+        threshold_pct: threshold,
+      });
+
+      if (isNew) {
+        added++;
+        // Create Zoho ticket
+        try {
+          const freeFormatted = vault.free_bytes != null ? formatBytesLocal(vault.free_bytes) : '?';
+          const totalFormatted = formatBytesLocal(vault.total_bytes);
+          const subject = `Local Backup Storage at ${pctUsed}% — Action Required: ${tenantName}`;
+          const description = buildLocalVaultDescription(
+            { tenantName, vaultName: vault.vault_name, vaultType: vault.vault_type, pctUsed, freeFormatted, totalFormatted, threshold }
+          );
+          const priority = pctUsed >= 90 ? 'High' : 'Medium';
+          const zohoTicket = await createTicket({
+            subject: clientMapping ? subject : `[UNMATCHED SITE] ${subject}`,
+            description,
+            contactEmail: clientMapping?.client_email || 'jreynolds@ttalx.com',
+            contactName: clientMapping?.zoho_account_name || tenantName,
+            accountId: clientMapping?.zoho_account_id,
+            status: 'Open',
+            priority,
+          });
+          const ticketUrl = `${config.zoho.baseUrl}/agent/${config.zoho.orgSlug}/${config.zoho.departmentSlug}/tickets/details/${zohoTicket.id}`;
+          databaseService.updateLocalVaultAlertZohoTicket(alertId, zohoTicket.id, zohoTicket.ticketNumber, ticketUrl);
+          console.log(`[LocalVaultAlert] Created ticket ${zohoTicket.ticketNumber} for ${tenantName} vault "${vault.vault_name}" (${pctUsed}%)`);
+        } catch (err: any) {
+          console.error(`[LocalVaultAlert] Failed to create ticket for ${tenantName}:`, err.message);
+        }
+      } else {
+        updated++;
+      }
+    }
+  }
+
+  // Resolve alerts where vault has dropped below threshold
+  let resolved = 0;
+  for (const alert of openAlerts) {
+    if (shouldBeOpen.has(alert.alert_id)) continue;
+    if (alert.zoho_ticket_id) {
+      try {
+        const resolvedAt = new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+        await addTicketComment(
+          alert.zoho_ticket_id,
+          `Local backup storage alert cleared on ${resolvedAt}. Disk usage has returned below threshold.`
+        );
+        await closeTicket(alert.zoho_ticket_id);
+        console.log(`[LocalVaultAlert] Closed ticket ${alert.zoho_ticket_number} for ${alert.tenant_name} vault "${alert.vault_name}"`);
+      } catch (err: any) {
+        console.error(`[LocalVaultAlert] Failed to close ticket for ${alert.tenant_name}:`, err.message);
+      }
+    }
+    databaseService.resolveLocalVaultAlert(alert.alert_id);
+    resolved++;
+  }
+
+  return { added, updated, resolved };
+}
+
+function formatBytesLocal(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const k = 1024, sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+}
+
+function buildLocalVaultDescription(data: {
+  tenantName: string;
+  vaultName: string;
+  vaultType: string;
+  pctUsed: number;
+  freeFormatted: string;
+  totalFormatted: string;
+  threshold: number;
+}): string {
+  return `
+<h3>Local Backup Storage Warning</h3>
+<p style="color:#e67300;"><strong>⚠ Local backup disk is at ${data.pctUsed}% — act now to avoid backups failing when disk fills up.</strong></p>
+<table border="0" cellpadding="5" cellspacing="0">
+  <tr><td><strong>Client:</strong></td><td>${data.tenantName}</td></tr>
+  <tr><td><strong>Vault:</strong></td><td>${data.vaultName}</td></tr>
+  <tr><td><strong>Type:</strong></td><td>${data.vaultType.replace('_', ' ')}</td></tr>
+  <tr><td><strong>Disk Used:</strong></td><td>${data.pctUsed}%</td></tr>
+  <tr><td><strong>Free Space:</strong></td><td>${data.freeFormatted} of ${data.totalFormatted}</td></tr>
+  <tr><td><strong>Alert Threshold:</strong></td><td>${data.threshold}%</td></tr>
+</table>
+
+<h4>Recommended Actions</h4>
+<ol>
+  <li>Log into Acronis and review backup retention policies for this client</li>
+  <li>Delete unneeded backup archives if possible</li>
+  <li>Consider expanding the backup destination disk if space is consistently low</li>
+</ol>
+
+<hr>
+<p><em>This ticket was automatically created by the Acronis backup alert sync.</em></p>
+  `.trim();
+}
+
 export async function takeStorageSnapshots(): Promise<number> {
   const tenants = await getAllTenantsWithStorage(true);
   for (const t of tenants) {

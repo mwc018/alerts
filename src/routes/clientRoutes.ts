@@ -24,9 +24,16 @@ router.get('/storage-status', async (req, res) => {
     if (!forceRefresh) {
       const clients = databaseService.getAllClients().filter((c: any) => c.tenant_uuid);
       const vaultsByTenant = databaseService.getLocalVaultStatsByTenant();
+      const openLocalAlerts: any[] = databaseService.getAllLocalVaultAlerts(true);
+      const localAlertsByTenant = new Map<string, any[]>();
+      for (const a of openLocalAlerts) {
+        if (!localAlertsByTenant.has(a.tenant_uuid)) localAlertsByTenant.set(a.tenant_uuid, []);
+        localAlertsByTenant.get(a.tenant_uuid)!.push(a);
+      }
       const rows = clients.map((c: any) => {
         const onSiteBytes = (c.total_used_bytes ?? 0) - (c.used_bytes ?? 0);
         const rawVaults = vaultsByTenant.get(c.tenant_uuid) || [];
+        const alertVaultIds = new Set((localAlertsByTenant.get(c.tenant_uuid) || []).map((a: any) => a.vault_id));
         return {
           siteName: c.site_name,
           tenantId: c.tenant_id,
@@ -40,6 +47,7 @@ router.get('/storage-status', async (req, res) => {
           needsQuotaReview: !!(c.needs_quota_review),
           alertType: c.alert_type ?? 'None',
           threshold: c.storage_threshold ?? 80,
+          localThreshold: c.local_storage_threshold ?? 80,
           clientDbId: c.id,
           lastSyncedAt: c.last_synced_at ?? null,
           localVaults: rawVaults.map((v: any) => ({
@@ -49,6 +57,7 @@ router.get('/storage-status', async (req, res) => {
             totalBytes: v.total_bytes,
             freeBytes: v.free_bytes,
             pctUsed: v.pct_used,
+            hasAlert: alertVaultIds.has(v.vault_id),
           })),
         };
       });
@@ -61,6 +70,12 @@ router.get('/storage-status', async (req, res) => {
       getAllTenantsWithStorage(true),
       Promise.resolve(databaseService.getLocalVaultStatsByTenant()),
     ]);
+    const allOpenLocalAlerts: any[] = databaseService.getAllLocalVaultAlerts(true);
+    const localAlertsByTenantRefresh = new Map<string, Set<string>>();
+    for (const a of allOpenLocalAlerts) {
+      if (!localAlertsByTenantRefresh.has(a.tenant_uuid)) localAlertsByTenantRefresh.set(a.tenant_uuid, new Set());
+      localAlertsByTenantRefresh.get(a.tenant_uuid)!.add(a.vault_id);
+    }
     const rows = tenants.map((a) => {
       const saved = databaseService.upsertClientFromAcronis({
         tenant_id: a.tenantId,
@@ -89,6 +104,7 @@ router.get('/storage-status', async (req, res) => {
         alert_type: a.alertType,
       });
       const rawVaults = vaultsByTenant.get(a.tenantUuid) || [];
+      const alertVaultIds = localAlertsByTenantRefresh.get(a.tenantUuid) ?? new Set<string>();
       return {
         siteName: a.tenantName,
         tenantId: a.tenantId,
@@ -102,6 +118,7 @@ router.get('/storage-status', async (req, res) => {
         needsQuotaReview: !!(saved?.needs_quota_review),
         alertType: a.alertType,
         threshold: saved?.storage_threshold ?? 80,
+        localThreshold: saved?.local_storage_threshold ?? 80,
         clientDbId: saved?.id ?? null,
         lastSyncedAt: saved?.last_synced_at ?? null,
         localVaults: rawVaults.map((v: any) => ({
@@ -111,6 +128,7 @@ router.get('/storage-status', async (req, res) => {
           totalBytes: v.total_bytes,
           freeBytes: v.free_bytes,
           pctUsed: v.pct_used,
+          hasAlert: alertVaultIds.has(v.vault_id),
         })),
       };
     });
