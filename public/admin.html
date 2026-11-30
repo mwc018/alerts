@@ -469,6 +469,14 @@
     .bdg-green { background: var(--green-bg); color: var(--green-text); }
     .bdg-amber { background: var(--amber-bg); color: var(--amber-text); }
     .bdg-red   { background: var(--red-bg);   color: var(--red-text); }
+    button.threshold-bdg {
+      cursor: pointer;
+      border: none;
+      font-family: inherit;
+      transition: filter 0.15s;
+    }
+    button.threshold-bdg:hover { filter: brightness(0.88); }
+    button.threshold-bdg::before { display: none; }
 
     .edit-btn {
       opacity: 0;
@@ -825,20 +833,21 @@
 <div class="overlay" id="overlay">
   <div class="modal">
     <div class="modal-header">
-      <h2>Alert Thresholds</h2>
+      <h2 id="modal-title">Alert Threshold</h2>
       <button class="modal-close" onclick="closeModal()">✕</button>
     </div>
     <div class="modal-body">
       <div id="modal-error" class="modal-err" style="display:none"></div>
       <input type="hidden" id="edit-site-name" />
       <input type="hidden" id="edit-db-id" />
+      <input type="hidden" id="edit-which" value="cloud" />
       <div class="modal-site-name" id="modal-site-label"></div>
-      <div class="field">
+      <div id="field-cloud" class="field">
         <label>Cloud storage threshold (%)</label>
         <input id="f-threshold" type="number" min="1" max="100" value="80" />
         <p class="field-hint">A Zoho ticket is created when cloud storage reaches this level. Set higher (e.g. 95) for clients where 80% alerts come too early.</p>
       </div>
-      <div class="field">
+      <div id="field-local" class="field">
         <label>Local backup threshold (%)</label>
         <input id="f-local-threshold" type="number" min="1" max="100" value="80" />
         <p class="field-hint">A Zoho ticket is created when any local backup destination disk reaches this level.</p>
@@ -887,9 +896,11 @@
     return 'green';
   }
 
-  function thresholdBadge(t) {
-    const cls = t >= 95 ? 'bdg-red' : t >= 80 ? 'bdg-amber' : 'bdg-green';
-    return `<span class="threshold-bdg ${cls}">${t}%</span>`;
+  function thresholdBtn(val, icon, r, which) {
+    const cls = val >= 95 ? 'bdg-red' : val >= 80 ? 'bdg-amber' : 'bdg-green';
+    const rJson = JSON.stringify(r).replace(/"/g, '&quot;');
+    const label = which === 'cloud' ? 'cloud alert' : 'local backup alert';
+    return `<button class="threshold-bdg ${cls}" onclick="openModal(${rJson}, '${which}')" title="Edit ${label} threshold">${icon} ${val}%</button>`;
   }
 
   function esc(s) {
@@ -1006,11 +1017,12 @@
                ? `<button class="edit-btn" style="opacity:1;color:var(--orange-text);border-color:var(--orange);" onclick="toggleFlag(${r.clientDbId}, false)">Remove flag</button>`
                : `<button class="edit-btn" style="opacity:1;" onclick="toggleFlag(${r.clientDbId}, true)">Flag for review</button>`
              }
+             ${thresholdBtn(r.localThreshold ?? 80, '💾', r, 'local')}
              <button class="edit-btn" style="opacity:1;" onclick="openQuotaModal(${r.clientDbId})">Change quota</button>
            </div>`
         : `<div class="threshold-wrap">
-             ${thresholdBadge(r.threshold)}
-             <button class="edit-btn" onclick="openModal(${JSON.stringify(r).replace(/"/g,'&quot;')})">Edit</button>
+             ${thresholdBtn(r.threshold, '☁', r, 'cloud')}
+             ${thresholdBtn(r.localThreshold ?? 80, '💾', r, 'local')}
              <button class="edit-btn" onclick="openQuotaModal(${r.clientDbId})">Change quota</button>
            </div>`;
 
@@ -1210,15 +1222,19 @@
     }
   }
 
-  function openModal(r) {
+  function openModal(r, which = 'cloud') {
     document.getElementById('modal-error').style.display = 'none';
+    document.getElementById('edit-which').value = which;
     document.getElementById('edit-site-name').value = r.siteName;
     document.getElementById('edit-db-id').value = r.clientDbId ?? '';
     document.getElementById('modal-site-label').textContent = r.siteName;
     document.getElementById('f-threshold').value = r.threshold;
     document.getElementById('f-local-threshold').value = r.localThreshold ?? 80;
+    document.getElementById('field-cloud').style.display = which === 'cloud' ? '' : 'none';
+    document.getElementById('field-local').style.display = which === 'local' ? '' : 'none';
+    document.getElementById('modal-title').textContent = which === 'cloud' ? 'Cloud Alert Threshold' : 'Local Backup Threshold';
     document.getElementById('overlay').classList.add('open');
-    setTimeout(() => document.getElementById('f-threshold').select(), 50);
+    setTimeout(() => document.getElementById(which === 'cloud' ? 'f-threshold' : 'f-local-threshold').select(), 50);
   }
 
   function closeModal() {
@@ -1229,17 +1245,25 @@
     const errEl = document.getElementById('modal-error');
     errEl.style.display = 'none';
 
-    const threshold = parseInt(document.getElementById('f-threshold').value, 10);
-    const localThreshold = parseInt(document.getElementById('f-local-threshold').value, 10);
-    if (isNaN(threshold) || threshold < 1 || threshold > 100) {
-      errEl.textContent = 'Cloud threshold must be between 1 and 100.';
-      errEl.style.display = 'block';
-      return;
-    }
-    if (isNaN(localThreshold) || localThreshold < 1 || localThreshold > 100) {
-      errEl.textContent = 'Local threshold must be between 1 and 100.';
-      errEl.style.display = 'block';
-      return;
+    const which = document.getElementById('edit-which').value;
+    let bodyData = {};
+
+    if (which === 'cloud') {
+      const threshold = parseInt(document.getElementById('f-threshold').value, 10);
+      if (isNaN(threshold) || threshold < 1 || threshold > 100) {
+        errEl.textContent = 'Cloud threshold must be between 1 and 100.';
+        errEl.style.display = 'block';
+        return;
+      }
+      bodyData = { storage_threshold: threshold };
+    } else {
+      const localThreshold = parseInt(document.getElementById('f-local-threshold').value, 10);
+      if (isNaN(localThreshold) || localThreshold < 1 || localThreshold > 100) {
+        errEl.textContent = 'Local threshold must be between 1 and 100.';
+        errEl.style.display = 'block';
+        return;
+      }
+      bodyData = { local_storage_threshold: localThreshold };
     }
 
     const siteName = document.getElementById('edit-site-name').value;
@@ -1253,13 +1277,13 @@
         r = await fetch(`/api/clients/${dbId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ storage_threshold: threshold, local_storage_threshold: localThreshold }),
+          body: JSON.stringify(bodyData),
         });
       } else {
         r = await fetch('/api/clients', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ site_name: siteName, storage_threshold: threshold, local_storage_threshold: localThreshold }),
+          body: JSON.stringify({ site_name: siteName, ...bodyData }),
         });
       }
       if (!r.ok) { const d = await r.json(); throw new Error(d.error || 'Save failed'); }
@@ -1290,7 +1314,7 @@
   document.addEventListener('keydown', e => {
     if (document.getElementById('overlay').classList.contains('open')) {
       if (e.key === 'Escape') closeModal();
-      if (e.key === 'Enter' && document.activeElement.id === 'f-threshold') saveThreshold();
+      if (e.key === 'Enter' && (document.activeElement.id === 'f-threshold' || document.activeElement.id === 'f-local-threshold')) saveThreshold();
     }
     if (document.getElementById('overlay-quota').classList.contains('open')) {
       if (e.key === 'Escape') closeQuotaModal();

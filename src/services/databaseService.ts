@@ -360,6 +360,7 @@ class DatabaseService {
       client_engineer?: string;
       zoho_engineer_id?: string;
       storage_threshold?: number;
+      local_storage_threshold?: number;
       notes?: string;
     }
   ): any {
@@ -369,7 +370,7 @@ class DatabaseService {
       .prepare(
         `UPDATE clients SET
            site_name = ?, client_email = ?, zoho_account_id = ?, zoho_account_name = ?,
-           client_engineer = ?, zoho_engineer_id = ?, storage_threshold = ?, notes = ?,
+           client_engineer = ?, zoho_engineer_id = ?, storage_threshold = ?, local_storage_threshold = ?, notes = ?,
            updated_at = datetime('now')
          WHERE id = ?`
       )
@@ -381,6 +382,7 @@ class DatabaseService {
         data.client_engineer ?? existing.client_engineer,
         data.zoho_engineer_id ?? existing.zoho_engineer_id,
         data.storage_threshold ?? existing.storage_threshold,
+        data.local_storage_threshold ?? existing.local_storage_threshold,
         data.notes ?? existing.notes,
         id
       );
