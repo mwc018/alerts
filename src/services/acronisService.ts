@@ -159,6 +159,95 @@ async function getTenantUsages(token: string, tenantUuid: string): Promise<any[]
   }
 }
 
+async function getCustomerScopedToken(partnerToken: string, customerUuid: string): Promise<string> {
+  const params = new URLSearchParams({
+    grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+    assertion: partnerToken,
+    scope: `urn:acronis.com:tenant-id:${customerUuid}`,
+  });
+  const r = await axios.post(`${config.acronis.baseUrl}/api/2/idp/token`, params.toString(), {
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  });
+  return r.data.access_token;
+}
+
+export interface LocalVaultStat {
+  vaultId: string;
+  vaultName: string;
+  vaultType: string;
+  totalBytes: number | null;
+  freeBytes: number | null;
+  pctUsed: number | null;
+}
+
+export async function getLocalVaultsForAllTenants(): Promise<Array<{ tenantUuid: string; vaults: LocalVaultStat[] }>> {
+  const partnerToken = await getAcronisToken();
+  const partnerUuid = await discoverPartnerUuid(partnerToken);
+
+  const allTenants: any[] = [];
+  let after = '';
+  do {
+    const params: Record<string, string> = { parent_id: partnerUuid, kind: 'customer' };
+    if (after) params.after = after;
+    const r = await axios.get(`${config.acronis.baseUrl}/api/2/tenants`, {
+      headers: { Authorization: `Bearer ${partnerToken}` },
+      params,
+    });
+    allTenants.push(...(r.data.items || []));
+    after = r.data.paging?.cursors?.after || '';
+  } while (after);
+
+  const output: Array<{ tenantUuid: string; vaults: LocalVaultStat[] }> = [];
+
+  // Process in batches of 5 to avoid token-exchange rate limits
+  const BATCH = 5;
+  for (let i = 0; i < allTenants.length; i += BATCH) {
+    const batch = allTenants.slice(i, i + BATCH);
+    const batchResults = await Promise.all(
+      batch.map(async (tenant) => {
+        try {
+          const customerToken = await getCustomerScopedToken(partnerToken, tenant.id);
+          const headers = { Authorization: `Bearer ${customerToken}` };
+
+          const vaultsR = await axios.get(`${config.acronis.baseUrl}/api/vault_manager/v1/vaults`, { headers });
+          const vaults: any[] = vaultsR.data.items || [];
+          const localVaults = vaults.filter((v) => (v.storage_type || v.type) !== 'online');
+
+          const vaultStats: LocalVaultStat[] = (
+            await Promise.all(
+              localVaults.map(async (v) => {
+                try {
+                  const statsR = await axios.get(
+                    `${config.acronis.baseUrl}/api/vault_manager/v1/vaults/${v.id}/stats`,
+                    { headers }
+                  );
+                  const s = statsR.data;
+                  const totalBytes: number | null = s.total_space || null;
+                  const freeBytes: number | null = s.free_space != null ? s.free_space : null;
+                  const pctUsed: number | null =
+                    totalBytes && totalBytes > 0 && freeBytes != null
+                      ? parseFloat(((totalBytes - freeBytes) / totalBytes * 100).toFixed(1))
+                      : null;
+                  return { vaultId: v.id, vaultName: v.name, vaultType: v.storage_type || v.type, totalBytes, freeBytes, pctUsed } as LocalVaultStat;
+                } catch {
+                  return null;
+                }
+              })
+            )
+          ).filter((v): v is LocalVaultStat => v !== null);
+
+          return { tenantUuid: tenant.id, vaults: vaultStats };
+        } catch {
+          return { tenantUuid: tenant.id, vaults: [] };
+        }
+      })
+    );
+    output.push(...batchResults);
+  }
+
+  return output;
+}
+
 const ACTIONABLE_TYPES = new Set(['BackupFailed', 'BackupDidNotStart', 'ProtectionServiceNotWorking']);
 
 export async function getActionableBackupAlerts(): Promise<AcronisAlert[]> {

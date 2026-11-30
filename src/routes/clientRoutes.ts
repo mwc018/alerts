@@ -23,8 +23,10 @@ router.get('/storage-status', async (req, res) => {
 
     if (!forceRefresh) {
       const clients = databaseService.getAllClients().filter((c: any) => c.tenant_uuid);
+      const vaultsByTenant = databaseService.getLocalVaultStatsByTenant();
       const rows = clients.map((c: any) => {
         const onSiteBytes = (c.total_used_bytes ?? 0) - (c.used_bytes ?? 0);
+        const rawVaults = vaultsByTenant.get(c.tenant_uuid) || [];
         return {
           siteName: c.site_name,
           tenantId: c.tenant_id,
@@ -40,6 +42,14 @@ router.get('/storage-status', async (req, res) => {
           threshold: c.storage_threshold ?? 80,
           clientDbId: c.id,
           lastSyncedAt: c.last_synced_at ?? null,
+          localVaults: rawVaults.map((v: any) => ({
+            vaultId: v.vault_id,
+            vaultName: v.vault_name,
+            vaultType: v.vault_type,
+            totalBytes: v.total_bytes,
+            freeBytes: v.free_bytes,
+            pctUsed: v.pct_used,
+          })),
         };
       });
       res.json(rows);
@@ -47,7 +57,10 @@ router.get('/storage-status', async (req, res) => {
     }
 
     // Refresh from Acronis, persist to DB, and record daily history snapshot
-    const tenants = await getAllTenantsWithStorage(true);
+    const [tenants, vaultsByTenant] = await Promise.all([
+      getAllTenantsWithStorage(true),
+      Promise.resolve(databaseService.getLocalVaultStatsByTenant()),
+    ]);
     const rows = tenants.map((a) => {
       const saved = databaseService.upsertClientFromAcronis({
         tenant_id: a.tenantId,
@@ -75,6 +88,7 @@ router.get('/storage-status', async (req, res) => {
         total_used_formatted: a.totalUsedFormatted,
         alert_type: a.alertType,
       });
+      const rawVaults = vaultsByTenant.get(a.tenantUuid) || [];
       return {
         siteName: a.tenantName,
         tenantId: a.tenantId,
@@ -90,6 +104,14 @@ router.get('/storage-status', async (req, res) => {
         threshold: saved?.storage_threshold ?? 80,
         clientDbId: saved?.id ?? null,
         lastSyncedAt: saved?.last_synced_at ?? null,
+        localVaults: rawVaults.map((v: any) => ({
+          vaultId: v.vault_id,
+          vaultName: v.vault_name,
+          vaultType: v.vault_type,
+          totalBytes: v.total_bytes,
+          freeBytes: v.free_bytes,
+          pctUsed: v.pct_used,
+        })),
       };
     });
 

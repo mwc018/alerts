@@ -3,7 +3,7 @@ import path from 'path';
 import cookieParser from 'cookie-parser';
 import cron from 'node-cron';
 import { syncBackupAlerts } from './services/backupAlertService.js';
-import { syncStorageQuotaAlerts, takeStorageSnapshots } from './services/storageAlertService.js';
+import { syncStorageQuotaAlerts, takeStorageSnapshots, syncLocalVaultStats } from './services/storageAlertService.js';
 import { probeTenantUsages } from './services/acronisService.js';
 import clientRoutes from './routes/clientRoutes.js';
 import authRoutes from './routes/authRoutes.js';
@@ -106,13 +106,14 @@ cron.schedule(
   async () => {
     console.log(`[${new Date().toISOString()}] Starting daily backup alert sync...`);
     try {
-      const [backupResult, storageResult, snapshotCount] = await Promise.all([
+      const [backupResult, storageResult, snapshotCount, vaultResult] = await Promise.all([
         syncBackupAlerts(),
         syncStorageQuotaAlerts(),
         takeStorageSnapshots(),
+        syncLocalVaultStats(),
       ]);
       console.log(
-        `[${new Date().toISOString()}] Sync complete — backup: added=${backupResult.added} updated=${backupResult.updated} resolved=${backupResult.resolved} | storage: added=${storageResult.added} updated=${storageResult.updated} resolved=${storageResult.resolved} suppressed=${storageResult.suppressed} | snapshots: ${snapshotCount}`
+        `[${new Date().toISOString()}] Sync complete — backup: added=${backupResult.added} updated=${backupResult.updated} resolved=${backupResult.resolved} | storage: added=${storageResult.added} updated=${storageResult.updated} resolved=${storageResult.resolved} suppressed=${storageResult.suppressed} | snapshots: ${snapshotCount} | vaults: ${vaultResult.vaults} across ${vaultResult.tenants} tenants`
       );
     } catch (error: any) {
       console.error(`[${new Date().toISOString()}] Sync failed:`, error.message);
@@ -120,6 +121,9 @@ cron.schedule(
   },
   { timezone: 'America/Chicago' }
 );
+
+// Local vault stats run once at startup (separate from the main sync — takes ~2 min for 155 tenants)
+syncLocalVaultStats().catch((e: any) => console.error('[VaultSync] Startup vault sync failed:', e.message));
 
 console.log('Backup alert sync scheduled for 7:30 AM Central Time daily.');
 

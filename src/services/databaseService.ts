@@ -118,6 +118,20 @@ class DatabaseService {
     }
 
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS local_vault_stats (
+        tenant_uuid TEXT NOT NULL,
+        vault_id    TEXT NOT NULL,
+        vault_name  TEXT,
+        vault_type  TEXT,
+        total_bytes INTEGER,
+        free_bytes  INTEGER,
+        pct_used    REAL,
+        synced_at   TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (tenant_uuid, vault_id)
+      )
+    `);
+
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS storage_quota_alerts (
         alert_id TEXT PRIMARY KEY,
         alert_type TEXT NOT NULL,
@@ -559,6 +573,44 @@ class DatabaseService {
       .prepare(`UPDATE clients SET needs_quota_review = ?, updated_at = datetime('now') WHERE id = ?`)
       .run(flagged ? 1 : 0, id);
     return this.getClientById(id);
+  }
+
+  // ── Local vault stats ─────────────────────────────────────────────────────
+
+  upsertLocalVaultStat(data: {
+    tenant_uuid: string;
+    vault_id: string;
+    vault_name: string;
+    vault_type: string;
+    total_bytes: number | null;
+    free_bytes: number | null;
+    pct_used: number | null;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO local_vault_stats (tenant_uuid, vault_id, vault_name, vault_type, total_bytes, free_bytes, pct_used, synced_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(tenant_uuid, vault_id) DO UPDATE SET
+           vault_name  = excluded.vault_name,
+           vault_type  = excluded.vault_type,
+           total_bytes = excluded.total_bytes,
+           free_bytes  = excluded.free_bytes,
+           pct_used    = excluded.pct_used,
+           synced_at   = excluded.synced_at`
+      )
+      .run(data.tenant_uuid, data.vault_id, data.vault_name, data.vault_type, data.total_bytes, data.free_bytes, data.pct_used);
+  }
+
+  getLocalVaultStatsByTenant(): Map<string, any[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM local_vault_stats ORDER BY tenant_uuid, pct_used DESC')
+      .all() as any[];
+    const map = new Map<string, any[]>();
+    for (const r of rows) {
+      if (!map.has(r.tenant_uuid)) map.set(r.tenant_uuid, []);
+      map.get(r.tenant_uuid)!.push(r);
+    }
+    return map;
   }
 
   runQuery(sql: string): { columns: string[]; rows: any[][] } {

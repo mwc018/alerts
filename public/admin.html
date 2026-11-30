@@ -370,6 +370,46 @@
       color: var(--text-subtle);
       font-style: italic;
     }
+    .vault-list {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .vault-list-label {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .05em;
+      color: var(--text-subtle);
+      margin-bottom: 2px;
+    }
+    .vault-row { display: flex; flex-direction: column; gap: 2px; }
+    .vault-bar-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .bar-track-sm {
+      flex: 1;
+      height: 5px;
+      background: var(--border);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .pct-sm { font-size: 11px; font-weight: 600; min-width: 36px; }
+    .vault-name {
+      font-size: 11px;
+      color: var(--text-muted);
+      word-break: break-all;
+    }
+    .vault-detail {
+      font-size: 11px;
+      color: var(--text-subtle);
+      font-variant-numeric: tabular-nums;
+    }
 
     /* ── Threshold cell ── */
     .td-threshold { min-width: 130px; }
@@ -792,6 +832,13 @@
     return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   }
 
+  function fmtBytes(bytes) {
+    if (!bytes || bytes <= 0) return '0 B';
+    const k = 1024, sizes = ['B','KB','MB','GB','TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  }
+
   function render() {
     const tbody = document.getElementById('tbody');
     if (!rows.length) {
@@ -846,13 +893,35 @@
       const exceeded = r.alertType === 'StorageQuotaExceeded';
       const at80 = r.alertType === 'StorageQuotaAt80';
 
-      const storageCell = noQuota
+      const cloudPart = noQuota
         ? `<span class="no-quota">No cloud quota in Acronis</span>`
         : `<div class="bar-row">
              <div class="bar-track"><div class="bar-fill fill-${cls}" style="width:${pct}%"></div></div>
              <span class="pct-label pct-${cls}">${r.percentUsed}%</span>
            </div>
            <div class="storage-detail">${esc(r.usedFormatted)} of ${esc(r.quotaFormatted)}</div>`;
+
+      const localVaults = (r.localVaults || []).filter(v => v.totalBytes && v.totalBytes > 0);
+      const vaultPart = localVaults.length === 0 ? '' : `
+        <div class="vault-list">
+          <div class="vault-list-label">Local storage</div>
+          ${localVaults.map(v => {
+            const vpct = Math.min(v.pctUsed ?? 0, 100);
+            const vcls = barClass(v.pctUsed ?? 0);
+            const vName = (v.vaultName || '').length > 45
+              ? '…' + (v.vaultName || '').slice(-42) : (v.vaultName || '');
+            return `<div class="vault-row">
+              <div class="vault-bar-row">
+                <div class="bar-track-sm"><div class="bar-fill fill-${vcls}" style="width:${vpct}%"></div></div>
+                <span class="pct-sm pct-${vcls}">${v.pctUsed ?? '?'}%</span>
+              </div>
+              <div class="vault-name">${esc(vName)}</div>
+              <div class="vault-detail">${esc(fmtBytes(v.freeBytes))} free of ${esc(fmtBytes(v.totalBytes))}</div>
+            </div>`;
+          }).join('')}
+        </div>`;
+
+      const storageCell = cloudPart + vaultPart;
 
       const alertChip = noQuota ? '' : exceeded
         ? `<span class="alert-chip chip-red">Quota exceeded · Backups blocked</span>`

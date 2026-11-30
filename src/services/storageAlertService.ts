@@ -1,4 +1,4 @@
-import { getStorageQuotaAlerts, getAllTenantsWithStorage } from './acronisService.js';
+import { getStorageQuotaAlerts, getAllTenantsWithStorage, getLocalVaultsForAllTenants } from './acronisService.js';
 import databaseService from './databaseService.js';
 import { createTicket, closeTicket, addTicketComment } from './zohoService.js';
 import config from '../config/config.js';
@@ -135,6 +135,33 @@ export async function syncStorageQuotaAlerts(): Promise<{
   }
 
   return { added, updated, resolved, suppressed };
+}
+
+export async function syncLocalVaultStats(): Promise<{ tenants: number; vaults: number; errors: number }> {
+  const tenantVaults = await getLocalVaultsForAllTenants();
+  let totalVaults = 0;
+  let errors = 0;
+  for (const { tenantUuid, vaults } of tenantVaults) {
+    if (!tenantUuid) { errors++; continue; }
+    for (const v of vaults) {
+      try {
+        databaseService.upsertLocalVaultStat({
+          tenant_uuid: tenantUuid,
+          vault_id: v.vaultId,
+          vault_name: v.vaultName,
+          vault_type: v.vaultType,
+          total_bytes: v.totalBytes,
+          free_bytes: v.freeBytes,
+          pct_used: v.pctUsed,
+        });
+        totalVaults++;
+      } catch {
+        errors++;
+      }
+    }
+  }
+  console.log(`[VaultSync] Synced ${totalVaults} local vaults across ${tenantVaults.length} tenants (${errors} errors)`);
+  return { tenants: tenantVaults.length, vaults: totalVaults, errors };
 }
 
 export async function takeStorageSnapshots(): Promise<number> {
