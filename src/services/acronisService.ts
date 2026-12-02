@@ -55,6 +55,7 @@ export interface StorageQuotaAlert {
   onSiteUsedBytes: number;
   onSiteUsedFormatted: string;
   m365Mailboxes: number;
+  m365MailboxBytes: number;
   alertedAt: string;
 }
 
@@ -352,9 +353,14 @@ export async function getAllTenantsWithStorage(forceRefresh = false): Promise<St
         let quotaBytes = 0;
         let totalUsedBytes = 0;
         let m365Mailboxes = 0;
+        let m365MailboxBytes = 0;
         for (const item of usages) {
           if (item.usage_name === 'mailboxes') {
             m365Mailboxes += item.value || 0;
+            continue;
+          }
+          if (item.usage_name === 'mailbox_storage') {
+            m365MailboxBytes += item.value || 0;
             continue;
           }
           if (item.measurement_unit !== 'bytes') continue;
@@ -391,6 +397,7 @@ export async function getAllTenantsWithStorage(forceRefresh = false): Promise<St
           onSiteUsedBytes: totalUsedBytes - usedBytes,
           onSiteUsedFormatted: (totalUsedBytes - usedBytes) > 0 ? formatBytes(totalUsedBytes - usedBytes) : '—',
           m365Mailboxes,
+          m365MailboxBytes,
           alertedAt: alert?.createdAt || alert?.created_at || '',
         };
       })
@@ -529,6 +536,7 @@ export async function getStorageQuotaAlerts(): Promise<StorageQuotaAlert[]> {
       onSiteUsedBytes: totalUsedBytes - usedBytes,
       onSiteUsedFormatted: (totalUsedBytes - usedBytes) > 0 ? formatBytes(totalUsedBytes - usedBytes) : '—',
       m365Mailboxes: 0,
+      m365MailboxBytes: 0,
       alertedAt: alert.createdAt || alert.created_at || '',
     });
   }

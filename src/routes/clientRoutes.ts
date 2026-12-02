@@ -44,6 +44,7 @@ router.get('/storage-status', async (req, res) => {
           totalUsedFormatted: c.total_used_formatted ?? '—',
           onSiteUsedFormatted: onSiteBytes > 0 ? formatBytes(onSiteBytes) : '—',
           m365Mailboxes: c.m365_mailboxes ?? 0,
+          m365MailboxBytes: c.m365_mailbox_bytes ?? 0,
           needsQuotaReview: !!(c.needs_quota_review),
           alertType: c.alert_type ?? 'None',
           threshold: c.storage_threshold ?? 80,
@@ -89,6 +90,7 @@ router.get('/storage-status', async (req, res) => {
         total_used_bytes: a.totalUsedBytes,
         total_used_formatted: a.totalUsedFormatted,
         m365_mailboxes: a.m365Mailboxes,
+        m365_mailbox_bytes: a.m365MailboxBytes,
         alert_type: a.alertType,
       });
       databaseService.insertStorageSnapshot({
@@ -115,6 +117,7 @@ router.get('/storage-status', async (req, res) => {
         totalUsedFormatted: a.totalUsedFormatted,
         onSiteUsedFormatted: a.onSiteUsedFormatted,
         m365Mailboxes: a.m365Mailboxes,
+        m365MailboxBytes: a.m365MailboxBytes,
         needsQuotaReview: !!(saved?.needs_quota_review),
         alertType: a.alertType,
         threshold: saved?.storage_threshold ?? 80,

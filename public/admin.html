@@ -1034,7 +1034,7 @@
           </td>
           <td class="td-storage">${storageCell}</td>
           <td style="white-space:nowrap;">${r.m365Mailboxes > 0
-            ? `<span style="font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;">${r.m365Mailboxes}</span><span style="font-size:12px;color:var(--text-muted);margin-left:4px;">mailbox${r.m365Mailboxes !== 1 ? 'es' : ''}</span>`
+            ? `<span style="font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;">${r.m365Mailboxes}</span><span style="font-size:12px;color:var(--text-muted);margin-left:4px;">mailbox${r.m365Mailboxes !== 1 ? 'es' : ''}</span>${r.m365MailboxBytes > 0 ? `<br><span style="font-size:11px;color:var(--text-subtle);font-variant-numeric:tabular-nums;">${fmtBytes(r.m365MailboxBytes)}</span>` : ''}`
             : `<span class="no-quota">—</span>`
           }</td>
           <td class="td-threshold">${thresholdCell}</td>
